@@ -207,11 +207,72 @@ def smooth_stretch(a_small, i0, i1, trim):
     return bool(a_small[idx].min() > SMOOTH_DEG)
 
 
+def straight_frame(C, ang):
+    """Axes e1, e2 and centre of a piece from the straight parts of its contour. The straight
+    stretches of all four sides run at one angle modulo 90 deg, so the mean of exp(4i*phi) over
+    locally straight points (turning angle > 170 deg) gives the orientation; tabs and blanks curve
+    and add little. The centre is the middle of the straight points' extent along each axis."""
+    t = np.roll(C, -2, 0) - np.roll(C, 2, 0)
+    phi = np.arctan2(t[:, 1], t[:, 0])
+    w = ang > 170
+    if w.sum() < 8:
+        w = np.ones(len(C), bool)
+    th = np.angle(np.exp(4j * phi[w]).sum()) / 4
+    e1, e2 = np.array([np.cos(th), np.sin(th)]), np.array([-np.sin(th), np.cos(th)])
+    P = C[w]
+    mid = lambda v: (np.percentile(v, 2) + np.percentile(v, 98)) / 2
+    return e1, e2, mid(P @ e1) * e1 + mid(P @ e2) * e2
+
+
+def diagonal_corners(C, S, ang, cand):
+    """Each corner = the contour point reaching furthest along one of the piece's diagonals.
+    Tabs sit near the middle of a side and point along the side's normal, so they reach less far
+    along a diagonal than the corner; rounded corners and blanks next to a corner do not matter.
+    Among points within 0.08*S of the furthest reach, a candidate corner (sharp, convex, straight
+    on both sides) is preferred, so a big tab close to a corner does not win."""
+    e1, e2, ctr = straight_frame(C, ang)
+    q = []
+    for a in (1, -1):
+        for b in (1, -1):
+            proj = (C - ctr) @ ((a * e1 + b * e2) / np.sqrt(2))
+            good = cand[proj[cand] > proj.max() - 0.08 * S]
+            q.append(int(good[np.argmax(proj[good])]) if len(good) else int(np.argmax(proj)))
+    q = sorted(q)
+    return q if len(set(q)) == 4 else None
+
+
+def edges_plausibility(C, q, S, a_small, trim):
+    """How much the 4 edges cut at corners q look like real jigsaw edges (lower = better):
+    each edge is either smooth (a border side) or ONE clean tab or blank (bulging one way only),
+    and the four edges have similar lengths. Wrong corners produce half tabs and lopsided sides."""
+    n = len(C)
+    segs = [C[(q[e] + np.arange((q[(e + 1) % 4] - q[e]) % n + 1)) % n] for e in range(4)]
+    lens = np.array([np.linalg.norm(g[-1] - g[0]) for g in segs])
+    if lens.min() < 1e-6:
+        return np.inf
+    med = np.median(lens)
+    pen = 4 * np.abs(np.log(lens / med)).mean()
+    for e, seg in enumerate(segs):
+        A, B, L = seg[0], seg[-1], lens[e]
+        if smooth_stretch(a_small, q[e], q[(e + 1) % 4], trim):
+            if L < 0.7 * med:              # a border side is a full side, not a sliver cut off at a neck
+                pen += 3.0
+            continue
+        ex = (B - A) / L
+        v = ((seg - A) @ np.array([ex[1], -ex[0]])) / S
+        inner = v[int(0.1 * len(v)):max(int(0.9 * len(v)), int(0.1 * len(v)) + 1)]
+        main, other = max(inner.max(), -inner.min()), min(inner.max(), -inner.min())
+        pen += max(0.0, other - 0.05) / 0.05 + max(0.0, 0.2 - main) / 0.05
+    return pen
+
+
 def find_corners(C, S, centre=None):
     """Corners of a piece: ~90 deg turn with straight contour on both sides, then either
       - 3 corners + one long smooth arc (corner piece of a round/oval puzzle, where the outer
         border replaces two sides); a virtual 4th corner is put where the two missing sides would meet, or
-      - the 4-subset forming the most square quadrilateral.
+      - the 4-subset forming the most square quadrilateral, cross-checked against the diagonal rule
+        (diagonal_corners); the set whose edges look more like real jigsaw edges is kept
+        (edges_plausibility).
     Returns (contour indices of 4 corners, info); info['corner_pts'] holds their (x, y), which
     differ from the contour only for the virtual corner."""
     n = len(C)
@@ -271,7 +332,11 @@ def find_corners(C, S, centre=None):
         return q, info
 
     if len(sel) < 4:
-        return None, info
+        diag = diagonal_corners(C, S, ang, np.nonzero(ok)[0])
+        if diag is None:
+            return None, info
+        info.update(corner_pts=C[diag].copy(), virtual=None)
+        return diag, info
     best, bs = None, -1e9
     for comb in combinations(sel, 4):
         q = sorted(comb)
@@ -295,7 +360,15 @@ def find_corners(C, S, centre=None):
         sq -= np.mean(dev) / 15
         if sq > bs:
             bs, best = sq, q
-    info.update(corner_pts=C[best].copy(), virtual=None, score=bs)
+    # second opinion: the diagonal rule. Keep whichever corner set gives more plausible edges.
+    diag = diagonal_corners(C, S, ang, np.nonzero(ok)[0])
+    if diag is not None and diag != best:
+        p_best = edges_plausibility(C, best, S, a_small, trim)
+        p_diag = edges_plausibility(C, diag, S, a_small, trim)
+        info.update(plausibility=(p_best, p_diag))
+        if p_diag < p_best:
+            best = diag
+    info.update(corner_pts=C[best].copy(), virtual=None)
     return best, info
 
 
