@@ -44,10 +44,11 @@ The feature used is not brightness but **colour distance from the table**. This 
 
 1. **Table colour.** `background_colour` takes the median RGB of all pixels on the image border, assuming the photo's border shows table.
 2. **Feature.** For every pixel, `dist = ‖RGB − table colour‖`, the Euclidean distance in RGB space.
+   - **Uneven tables and lighting** (`background_surface`, not course material). One table colour fails when the table has a gradient or the lighting is uneven. In puzzle7 the magenta table is much brighter in the centre than at the corners, and everything merged into one blob. So the code takes the pixels that are confidently table (below both the threshold and the median distance) and fits a smooth **cubic polynomial surface in (x, y)** to their colours by least squares. It then measures `dist` against that local table colour and repeats this 3 times.
 3. **Threshold.** `valley_threshold`:
    - builds a 256-bin histogram of `dist` and smooths it with a Gaussian (σ = 2 bins);
    - takes the highest bin `p1` as the table hill (the table covers most of the photo);
-   - takes the second hill `p2` as the highest bin at least 8% of the range away from `p1`;
+   - takes the second hill `p2` as the bin at least 8% of the range away from `p1` that maximises *height × distance from `p1`*. This prefers the real piece hill over a shoulder of the table hill;
    - places the threshold at the lowest point between `p1` and `p2`.
 
    If there is no second hill, it falls back to Otsu: `argmax  (μ_T·ω(t) − μ(t))² / (ω(t)·(1 − ω(t)))`, computed from cumulative sums of the histogram.
@@ -296,11 +297,14 @@ Greedy is fast and often perfect. An early mistake cannot be undone, though, and
 
 ### 9a. Rendering the result
 
-**In the code** (`render.assemble_image`, not course material). For every slot:
-1. Fit the **similarity transform** (rotation, uniform scale and translation) that maps the piece's four corners in the photo onto the slot's four corners. It uses the closed-form least-squares solution for a 2-D similarity.
-2. Pull every output pixel near the slot back through the inverse transform. Copy it if it lands on this piece's pixels in the label image.
+**In the code** (`render.place_pieces`, `render.assemble_image`; not course material).
 
-Tabs therefore extend into the neighbouring slots, as in a real puzzle. Afterwards, the 1–2 px cracks between pieces (pixels lost at segmentation) are filled from covered neighbours for display. Virtual corners take part in the fit like any other corner, which is how round-puzzle corner pieces land in their slots.
+1. **Start position.** Each piece gets the rigid transform (rotation and translation, no scaling) that best maps its four corners in the photo onto its slot's corners. This is the closed-form 2-D least-squares (Kabsch / Procrustes) solution. Virtual corners take part like any other corner, which is how round-puzzle corner pieces land in their slots.
+2. **Fit the seams to each other.** Real pieces are not identical squares, and detected corners are a few pixels off, so snapping every piece to an ideal grid leaves gaps and overlaps. For every pair of neighbours, the two touching edge outlines are resampled to 40 points by arc length, one of them reversed so the points correspond along the seam. Then, for 40 rounds, each piece in turn is re-fitted (weighted Kabsch) so that its edge points land on its neighbours' current edge points. A weak pull of its corners towards the grid cell stops the whole layout from drifting. If a seam stays visibly open after this, the two edges really do not fit, which usually means the solver made a mistake there.
+3. **Draw.** Every output pixel near the piece is pulled back through the inverse transform and copied if it lands on this piece in the label image. The label image is first shrunk by 3 px, which drops the rim of table colour and shadow at each outline (see the limits of stage 1).
+4. **Fill cracks.** The thin cracks left between pieces are the pixels that a morphological closing of the covered area would add. They are filled from covered neighbours, for display only.
+
+Tabs extend into the neighbouring slots, as in a real puzzle.
 
 The other figures come from `render.segmentation`, `render.contours`, `render.curvature` and `render.edge_profiles`. They are described in the stages above.
 
@@ -331,7 +335,7 @@ Wrong slots are outlined in red in `06_assembled.png`, next to the original pict
 
 | Stage | Functions | File |
 |---|---|---|
-| 1 Segmentation | `background_colour`, `valley_threshold`, `segment` | `puzzle/vision.py` |
+| 1 Segmentation | `background_colour`, `background_surface`, `valley_threshold`, `segment` | `puzzle/vision.py` |
 | 2 Components | `connected_components` | `puzzle/vision.py` |
 | 3 Moments | `moments` | `puzzle/vision.py` |
 | 4 Contour | `trace_boundary`, `smooth_closed`, `resample_arclength`, `signed_area` | `puzzle/vision.py` |
@@ -339,6 +343,6 @@ Wrong slots are outlined in red in `06_assembled.png`, next to the original pict
 | 6 Edges | `describe_edge`, `analyse` | `puzzle/vision.py` |
 | 7 Costs | `stack`, `mirror`, `cost_tensor` | `puzzle/match.py` |
 | 8 Assembly | `infer_dims`, `feasibility`, `pair_costs`, `relaxation_labeling`, `greedy`, `refine`, `total_cost` | `puzzle/assemble.py` |
-| 9 Output | `assemble_image`, `assembled`, `contours`, `curvature`, `edge_profiles`, `segmentation`; `evaluate` | `puzzle/render.py`, `puzzle/assemble.py` |
+| 9 Output | `place_pieces`, `assemble_image`, `assembled`, `contours`, `curvature`, `edge_profiles`, `segmentation`; `evaluate` | `puzzle/render.py`, `puzzle/assemble.py` |
 | Wiring | `solve` | `puzzle/pipeline.py` |
 | CLI | `main`, `write_outputs`, `truth_positions` | `solve.py` |

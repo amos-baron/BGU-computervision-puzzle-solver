@@ -32,10 +32,13 @@ def solve(img, rows=None, cols=None, method="auto", w_shape=1.0, w_colour=1.0, r
     if rows and cols:
         R, C = (rows, cols) if rows <= cols else (cols, rows)
     else:
-        R, C = assemble.infer_dims(typ)
-    if R * C != len(pieces):
+        R, C = assemble.infer_dims(typ) or (None, None)
+    if R is not None and R * C != len(pieces):
         log(f"    WARNING: {R}x{C} = {R*C} slots but {len(pieces)} usable pieces")
-        R, C = assemble.infer_dims(typ)
+        R, C = assemble.infer_dims(typ) or (None, None)
+    if R is None:
+        raise SystemExit(f"cannot arrange {len(pieces)} piece(s) in a grid of at least 2x2 - "
+                         f"check 02_segmentation.png (pieces merged or missed?)")
     log(f"[4] puzzle is {R} x {C}")
 
     n = len(pieces)

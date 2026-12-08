@@ -38,7 +38,9 @@ def valley_threshold(values, bins=256):
     p1 = int(np.argmax(h))                                  # background hill (largest)
     far = np.abs(np.arange(bins) - p1) > bins * 0.08
     if far.any() and h[far].max() > 0:
-        p2 = int(np.argmax(np.where(far, h, -1)))           # second hill
+        # second hill: tallest bin weighted by its distance from the first hill, so a real separate
+        # hill wins over a bump on the first hill's shoulder
+        p2 = int(np.argmax(np.where(far, h * np.abs(np.arange(bins) - p1), -1)))
         a, b = sorted((p1, p2))
         v = a + int(np.argmin(h[a:b + 1]))
         return centres[v], dict(hist=h, centres=centres, peaks=(p1, p2), valley=v)
@@ -77,11 +79,36 @@ def connected_components(mask, connectivity=8):
     return lab, comps
 
 
-def segment(img, min_area_frac=0.25):
-    """Pieces vs. table. Returns label image (-1 = table) and info."""
+def background_surface(img, table, step=4):
+    """Table colour as a smooth function of position: per channel, a cubic in (x, y) fitted by
+    least squares to the pixels currently believed to be table. Handles gradients and uneven lighting."""
+    H, W = img.shape[:2]
+    ys, xs = np.mgrid[0:H:step, 0:W:step]
+    m = table[::step, ::step]
+    def basis(x, y):
+        x, y = x / W - 0.5, y / H - 0.5
+        return np.stack([x ** i * y ** j for i in range(4) for j in range(4 - i)], -1)   # cubic
+    A = basis(xs[m].astype(float), ys[m].astype(float))
+    coef, *_ = np.linalg.lstsq(A, img[::step, ::step][m].astype(float), rcond=None)
+    Y, X = np.mgrid[0:H, 0:W].astype(float)
+    return basis(X, Y) @ coef                                  # H x W x 3
+
+
+def segment(img, min_area_frac=0.25, refits=3):
+    """Pieces vs. table. Returns label image (-1 = table) and info.
+    The table colour starts as the median of the image border; then a smooth colour surface is
+    fitted to the pixels classified as table and the threshold is redone (a few rounds), so a
+    gradient or uneven light on the table is not mistaken for pieces."""
     bg = background_colour(img)
     dist = np.linalg.norm(img.astype(float) - bg, axis=2)
     thr, hinfo = valley_threshold(dist.ravel())
+    for _ in range(refits):
+        table = dist <= min(thr, np.percentile(dist, 50))       # confident table pixels only
+        if table.sum() < 100:
+            break
+        bg = background_surface(img, table)
+        dist = np.linalg.norm(img.astype(float) - bg, axis=2)
+        thr, hinfo = valley_threshold(dist.ravel())
     fg = dist > thr
     # clean-up (not course material): remove specks, fill holes inside pieces
     fg = ndimage.binary_opening(fg, iterations=1)

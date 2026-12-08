@@ -88,40 +88,112 @@ def edge_profiles(piece, path):
     _save(fig, path)
 
 
-def assemble_image(img, lab, pieces, sol, R, C, S, wrong=None, cell=None):
-    """Warp every piece into its slot with a similarity transform fitted to its 4 corners."""
-    D = cell or int(round(S))
+def _resample(P, n):
+    """n points evenly spaced by arc length along the polyline P."""
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))]
+    t = np.linspace(0, d[-1], n)
+    return np.c_[np.interp(t, d, P[:, 0]), np.interp(t, d, P[:, 1])]
+
+
+def _rigid(src, tgt, w=None):
+    """Weighted least-squares rotation + translation (Kabsch) with tgt ~ src @ M.T + t."""
+    w = np.ones(len(src)) if w is None else w
+    ms = (w[:, None] * src).sum(0) / w.sum()
+    mt = (w[:, None] * tgt).sum(0) / w.sum()
+    A, B = src - ms, tgt - mt
+    a = (w * (A * B).sum(1)).sum()
+    b = (w * (A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0])).sum()
+    th = np.arctan2(b, a)
+    M = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    return M, mt - ms @ M.T
+
+
+def place_pieces(pieces, sol, R, C, D, pad, iters=40, n_pts=40, w_grid=0.05):
+    """Rigid pose of every piece in the output canvas.
+    Start: each piece's 4 corners fitted onto its grid cell. Then, repeatedly, each piece is
+    re-fitted so that its edges lie on the matching edges of its (already posed) neighbours;
+    a weak pull of its corners to the grid cell stops the whole layout from drifting."""
+    n = R * C
+    slot = [divmod(l, 4) for l in sol]                       # (piece index, rotation)
+    corners, grid = [], []
+    for i, (k, rot) in enumerate(slot):
+        r, c = divmod(i, C)
+        x0, y0 = pad + c * D, pad + r * D
+        grid.append(np.array([[x0, y0], [x0 + D, y0], [x0 + D, y0 + D], [x0, y0 + D]], float))
+        corners.append(np.array([pieces[k]["corner_pts"][(s + rot) % 4] for s in range(4)]))
+    pose = [_rigid(corners[i], grid[i]) for i in range(n)]
+
+    # matched seams: (slot i, its points, slot j, j's points in the same order along the seam)
+    def edge(i, side):
+        k, rot = slot[i]
+        return _resample(pieces[k]["edges"][(side + rot) % 4]["pts"], n_pts)
+    seams = []
+    for i in range(n):
+        r, c = divmod(i, C)
+        if c + 1 < C:
+            seams.append((i, edge(i, 1), i + 1, edge(i + 1, 3)[::-1]))
+        if r + 1 < R:
+            seams.append((i, edge(i, 2), i + C, edge(i + C, 0)[::-1]))
+    mine = [[] for _ in range(n)]
+    for i, Pi, j, Pj in seams:
+        mine[i].append((Pi, j, Pj)); mine[j].append((Pj, i, Pi))
+
+    for _ in range(iters):
+        for i in range(n):
+            src, tgt, w = [corners[i]], [grid[i]], [np.full(4, w_grid * n_pts)]
+            for P, j, Q in mine[i]:
+                Mj, tj = pose[j]
+                src.append(P); tgt.append(Q @ Mj.T + tj); w.append(np.ones(len(P)))
+            pose[i] = _rigid(np.vstack(src), np.vstack(tgt), np.concatenate(w))
+    return slot, pose
+
+
+def _erode(lab, r):
+    """Shrink every labelled region by r pixels (drops the rim of table colour at the outline)."""
+    keep = np.ones(lab.shape, bool)
+    for _ in range(r):
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            keep &= np.roll(np.roll(lab, dy, 0), dx, 1) == lab
+        lab = np.where(keep, lab, -1)
+    return lab
+
+
+def assemble_image(img, lab, pieces, sol, R, C, S, wrong=None, cell=None, rim=3):
+    """Warp every piece into the canvas with a rigid transform fitted to its neighbours' seams."""
+    sides = [np.linalg.norm(np.roll(p["corner_pts"], -1, 0) - p["corner_pts"], axis=1)
+             for p in pieces if p["corner_pts"] is not None]
+    D = cell or int(round(np.median(np.concatenate(sides))))
     pad = int(0.5 * D)
     out = np.full((R * D + 2 * pad, C * D + 2 * pad, 3), 245, np.uint8)
     covered = np.zeros(out.shape[:2], bool)
-    for i, labl in enumerate(sol):
-        k, rot = divmod(labl, 4)
+    lab_in = _erode(lab, rim)
+    slot, pose = place_pieces(pieces, sol, R, C, D, pad)
+    for (k, rot), (M, t) in zip(slot, pose):
         p = pieces[k]
-        r, c = divmod(i, C)
-        x0, y0 = pad + c * D, pad + r * D
-        tgt = np.array([[x0, y0], [x0 + D, y0], [x0 + D, y0 + D], [x0, y0 + D]], float)
-        src = np.array([p["corner_pts"][(s + rot) % 4] for s in range(4)])
-        # similarity src -> tgt (least squares)
-        ms, mt = src.mean(0), tgt.mean(0)
-        A, B = src - ms, tgt - mt
-        a = (A * B).sum() / (A ** 2).sum()
-        b = (A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0]).sum() / (A ** 2).sum()
-        M = np.array([[a, -b], [b, a]])
-        Minv = np.linalg.inv(M)
-        m = int(0.45 * D)
-        yy, xx = np.mgrid[max(0, y0 - m):min(out.shape[0], y0 + D + m), max(0, x0 - m):min(out.shape[1], x0 + D + m)]
+        box = p["contour"] @ M.T + t
+        x0, y0 = np.maximum(np.floor(box.min(0)).astype(int) - 2, 0)
+        x1, y1 = np.minimum(np.ceil(box.max(0)).astype(int) + 3, [out.shape[1], out.shape[0]])
+        yy, xx = np.mgrid[y0:y1, x0:x1]
         q = np.c_[xx.ravel(), yy.ravel()].astype(float)
-        s = (q - mt) @ Minv.T + ms
+        s = (q - t) @ M                                      # inverse of a rotation = transpose
         sx, sy = np.round(s[:, 0]).astype(int), np.round(s[:, 1]).astype(int)
         valid = (sx >= 0) & (sy >= 0) & (sx < img.shape[1]) & (sy < img.shape[0])
-        valid[valid] &= lab[sy[valid], sx[valid]] == p["id"]
-        out[q[valid, 1].astype(int), q[valid, 0].astype(int)] = img[sy[valid], sx[valid]]
-        covered[q[valid, 1].astype(int), q[valid, 0].astype(int)] = True
-    # cosmetic: fill the 1-2 px cracks between pieces (lost at segmentation) from covered neighbours
-    inside = np.zeros_like(covered); inside[pad:pad + R * D, pad:pad + C * D] = True
+        valid[valid] &= lab_in[sy[valid], sx[valid]] == p["id"]
+        out[yy.ravel()[valid], xx.ravel()[valid]] = img[sy[valid], sx[valid]]
+        covered[yy.ravel()[valid], xx.ravel()[valid]] = True
+    # cosmetic: fill thin cracks between pieces = what a morphological closing of the covered area adds
+    g = 2 * rim + 3
+    def dilate(m):
+        for ax in (0, 1):
+            acc = m.copy()
+            for d in range(1, g + 1):
+                acc |= np.roll(m, d, ax) | np.roll(m, -d, ax)
+            m = acc
+        return m
+    crack = ~covered & ~dilate(~dilate(covered))
     f = out.astype(float)
-    for _ in range(3):
-        hole = inside & ~covered
+    for _ in range(g):
+        hole = crack & ~covered
         if not hole.any():
             break
         acc = np.zeros_like(f); cnt = np.zeros(covered.shape)

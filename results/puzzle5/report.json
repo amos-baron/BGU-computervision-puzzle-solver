@@ -3,17 +3,17 @@
   "cols": 7,
   "pieces_detected": 35,
   "pieces_with_corners": 35,
-  "piece_size_px": 93.8,
-  "threshold": 48.12,
+  "piece_size_px": 93.9,
+  "threshold": 43.86,
   "total_cost": {
-    "greedy": 129.242,
-    "relax": 82.36
+    "greedy": 128.833,
+    "relax": 82.556
   },
   "chosen": "relax",
   "timings_s": {
-    "segmentation": 1.801,
-    "contours+descriptors": 1.527,
+    "segmentation": 2.611,
+    "contours+descriptors": 1.95,
     "costs": 0.061,
-    "assembly": 0.409
+    "assembly": 0.389
   }
 }

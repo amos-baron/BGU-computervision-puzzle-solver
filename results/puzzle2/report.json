@@ -4,16 +4,16 @@
   "pieces_detected": 15,
   "pieces_with_corners": 15,
   "piece_size_px": 171.9,
-  "threshold": 93.36,
+  "threshold": 93.25,
   "total_cost": {
-    "greedy": 21.715,
-    "relax": 21.723
+    "greedy": 21.603,
+    "relax": 21.626
   },
   "chosen": "greedy",
   "timings_s": {
-    "segmentation": 1.887,
-    "contours+descriptors": 1.217,
-    "costs": 0.013,
-    "assembly": 0.024
+    "segmentation": 3.996,
+    "contours+descriptors": 0.819,
+    "costs": 0.011,
+    "assembly": 0.011
   }
 }
