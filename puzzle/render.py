@@ -42,10 +42,11 @@ def contours(img, pieces, path):
             continue
         for e in p["edges"]:
             ax.plot(e["pts"][:, 0], e["pts"][:, 1], color=TYPE_COLOUR[e["type"]], lw=2.2)
-        Q = p["contour"][p["corners"]]
+        Q = p["corner_pts"]
         ax.scatter(Q[:, 0], Q[:, 1], c="#ffd34d", s=22, zorder=3)
         ax.text(p["moments"]["cx"], p["moments"]["cy"], str(p["id"]), color="w", ha="center", va="center", fontsize=8)
-    ax.set_title("Contours, corners (yellow), edges: tab (orange) / blank (blue) / flat (grey)")
+    ax.set_xlim(0, img.shape[1]); ax.set_ylim(img.shape[0], 0)
+    ax.set_title("Contours, corners (yellow; outside the piece = virtual corner of a round piece), edges: tab (orange) / blank (blue) / flat (grey)", fontsize=9)
     _save(fig, path)
 
 
@@ -59,7 +60,7 @@ def curvature(piece, S, path):
     lc = LineCollection(segs, cmap="viridis_r", array=ang[:-1], lw=3)
     ax[0].add_collection(lc); ax[0].autoscale(); ax[0].invert_yaxis(); ax[0].set_aspect("equal"); ax[0].axis("off")
     if piece["ok"]:
-        Q = C[piece["corners"]]; ax[0].scatter(Q[:, 0], Q[:, 1], c="red", s=40, zorder=3)
+        Q = piece["corner_pts"]; ax[0].scatter(Q[:, 0], Q[:, 1], c="red", s=40, zorder=3)
     ax[0].set_title(f"Piece {piece['id']}: contour coloured by turning angle")
     s = np.arange(len(C))
     ax[1].plot(s, ang, color="k", lw=1, label="turning angle at scale k (180 = straight)")
@@ -99,7 +100,7 @@ def assemble_image(img, lab, pieces, sol, R, C, S, wrong=None, cell=None):
         r, c = divmod(i, C)
         x0, y0 = pad + c * D, pad + r * D
         tgt = np.array([[x0, y0], [x0 + D, y0], [x0 + D, y0 + D], [x0, y0 + D]], float)
-        src = np.array([p["contour"][p["corners"][(s + rot) % 4]] for s in range(4)])
+        src = np.array([p["corner_pts"][(s + rot) % 4] for s in range(4)])
         # similarity src -> tgt (least squares)
         ms, mt = src.mean(0), tgt.mean(0)
         A, B = src - ms, tgt - mt

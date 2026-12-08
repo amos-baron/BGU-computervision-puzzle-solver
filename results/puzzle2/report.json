@@ -6,14 +6,14 @@
   "piece_size_px": 171.9,
   "threshold": 93.36,
   "total_cost": {
-    "greedy": 82.187,
-    "relax": 88.529
+    "greedy": 21.684,
+    "relax": 21.684
   },
   "chosen": "greedy",
   "timings_s": {
-    "segmentation": 1.737,
-    "contours+descriptors": 0.828,
+    "segmentation": 1.834,
+    "contours+descriptors": 0.527,
     "costs": 0.008,
-    "assembly": 0.042
+    "assembly": 0.008
   }
 }

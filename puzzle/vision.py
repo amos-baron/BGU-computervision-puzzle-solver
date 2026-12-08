@@ -192,25 +192,87 @@ def straightness(C, k):
     return out
 
 
+SMOOTH_DEG = 150   # small-scale turning angle above which the contour counts as "smooth" (no corner, no tab neck)
+
+
+def smooth_stretch(a_small, i0, i1, trim):
+    """True if the contour from i0 to i1 (clockwise) has no sharp turn: a straight or gently curved
+    border side. Tab/blank edges always contain sharp turns at their necks. The ends are trimmed
+    because the corners themselves are sharp."""
+    n = len(a_small)
+    m = (i1 - i0) % n
+    if m <= 2 * trim:
+        return False
+    idx = (i0 + np.arange(trim, m - trim)) % n
+    return bool(a_small[idx].min() > SMOOTH_DEG)
+
+
 def find_corners(C, S, centre=None):
-    """Four corners of a piece: ~90 deg turn with straight contour on both sides, then the
-    4-subset forming the most square quadrilateral."""
+    """Corners of a piece: ~90 deg turn with straight contour on both sides, then either
+      - 3 corners + one long smooth arc (corner piece of a round/oval puzzle, where the outer
+        border replaces two sides); a virtual 4th corner is put where the two missing sides would meet, or
+      - the 4-subset forming the most square quadrilateral.
+    Returns (contour indices of 4 corners, info); info['corner_pts'] holds their (x, y), which
+    differ from the contour only for the virtual corner."""
     n = len(C)
     k = max(4, int(round(0.10 * S)))
+    ks = max(3, int(round(0.05 * S)))
     ang = turning_angle(C, k)
+    a_small = turning_angle(C, ks)
     st = straightness(C, k)
-    ok = (ang > 55) & (ang < 125) & (st < 0.09 * S)
-    score = np.abs(ang - 90) / 30 + st / (0.03 * S)
+    k2 = max(k + 1, int(round(0.20 * S)))
+    st2 = straightness(C, k2)   # a real corner is straight further out; a tab neck is not
+    info = dict(angle=ang, straight=st, angle_small=a_small, ks=ks)
+    back, ahead = np.roll(C, k, 0) - C, np.roll(C, -k, 0) - C
+    convex = back[:, 0] * ahead[:, 1] - back[:, 1] * ahead[:, 0] < 0     # a corner turns inward; the base of a tab turns outward
+    ok = (ang > 55) & (ang < 140) & convex & (st < 0.09 * S) & (st2 < 0.045 * S)
+    score = np.abs(ang - 90) / 30 + st / (0.03 * S) + st2 / (0.015 * S)
     cand = sorted(np.nonzero(ok)[0], key=lambda i: score[i])
     sel = []
     for i in cand:                                       # non-maximum suppression along the contour
         if all(min(abs(i - j), n - abs(i - j)) > 0.2 * S for j in sel):
             sel.append(i)
     sel = sel[:14]
-    if len(sel) < 4:
-        return None, dict(angle=ang, straight=st)
-    best, bs = None, -1e9
     from itertools import combinations
+    trim = 2 * ks
+
+    # --- corner piece of a round puzzle: B -> C, C ~> A (smooth arc), A -> B
+    best3, bs3 = None, -1e9
+    for comb in combinations(sel, 3):
+        q = sorted(comb)
+        for j in range(3):
+            c_, a_, b_ = q[j], q[(j + 1) % 3], q[(j + 2) % 3]      # arc runs from c_ to a_ (clockwise)
+            if not smooth_stretch(a_small, c_, a_, trim):
+                continue
+            if smooth_stretch(a_small, a_, b_, trim) or smooth_stretch(a_small, b_, c_, trim):
+                continue                                            # the two real sides must carry tabs/blanks
+            A, B, Cc = C[a_], C[b_], C[c_]
+            ab, cb = np.linalg.norm(A - B), np.linalg.norm(Cc - B)
+            cosB = np.dot(A - B, Cc - B) / (ab * cb + 1e-9)
+            angB = np.degrees(np.arccos(np.clip(cosB, -1, 1)))
+            if not (65 < angB < 115) or not (0.6 < ab / cb < 1.6) or min(ab, cb) < 0.5 * S:
+                continue
+            ac = np.linalg.norm(A - Cc)                             # the arc replaces two sides: A, B, C ~ right triangle
+            if not (0.8 < ac / np.hypot(ab, cb) < 1.25) or ac < 1.15 * max(ab, cb):
+                continue
+            s3 = -np.abs(angB - 90) / 15 - abs(np.log(ab / cb)) - 0.05 * (score[a_] + score[b_] + score[c_])
+            if s3 > bs3:
+                bs3, best3 = s3, (a_, b_, c_)
+    if best3 is not None:
+        a_, b_, c_ = best3
+        D = C[a_] + C[c_] - C[b_]                                   # where the missing sides would meet
+        m = (a_ - c_) % n
+        arc = (c_ + np.arange(m + 1)) % n
+        v = int(arc[np.argmin(np.linalg.norm(C[arc] - D, axis=1))])   # split the arc nearest to D
+        q = sorted([a_, b_, c_, v])
+        pts = C[q].copy()
+        pts[q.index(v)] = D
+        info.update(corner_pts=pts, virtual=q.index(v))
+        return q, info
+
+    if len(sel) < 4:
+        return None, info
+    best, bs = None, -1e9
     for comb in combinations(sel, 4):
         q = sorted(comb)
         Q = C[q]
@@ -223,16 +285,27 @@ def find_corners(C, S, centre=None):
         sq -= np.abs(qang - 90).mean() / 15
         if centre is not None:                                          # corners ~ S/sqrt(2) from the centroid
             sq -= 2 * np.abs(np.linalg.norm(Q - centre, axis=1) - S / np.sqrt(2)).mean() / S
+        # leaving a real corner, the contour heads toward the neighbouring corners; at a tab neck
+        # it heads into the tab instead
+        dev = []
+        for t, i in enumerate(q):
+            for step, other in ((k2, Q[(t + 1) % 4]), (-k2, Q[t - 1])):
+                u, w = C[(i + step) % n] - C[i], other - C[i]
+                dev.append(np.degrees(np.arccos(np.clip(np.dot(u, w) / (np.linalg.norm(u) * np.linalg.norm(w) + 1e-9), -1, 1))))
+        sq -= np.mean(dev) / 15
         if sq > bs:
             bs, best = sq, q
-    return best, dict(angle=ang, straight=st)
+    info.update(corner_pts=C[best].copy(), virtual=None, score=bs)
+    return best, info
 
 
 # ================================================================ 5. edges and descriptors
-def describe_edge(C, i0, i1, S, img, lab, pid):
+def describe_edge(C, i0, i1, S, img, lab, pid, smooth=None):
     """Shape and colour descriptor of the contour stretch from corner i0 to corner i1.
     Shape: the stretch in a canonical frame (A at origin, B on +x axis, +y = outward),
-    re-sampled by arc length -> works for tabs with necks. Colour: strip just inside the edge."""
+    re-sampled by arc length -> works for tabs with necks. Colour: strip just inside the edge.
+    smooth: the stretch has no sharp turn -> a border side (flat), even if it is curved
+    (round/oval puzzles), however far it bulges."""
     n = len(C)
     m = (i1 - i0) % n
     seg = C[(i0 + np.arange(m + 1)) % n]
@@ -244,7 +317,12 @@ def describe_edge(C, i0, i1, S, img, lab, pid):
     res, _ = resample_arclength(local, step=N_SAMPLES, closed=False)
     v = res[:, 1]
     inner = v[int(0.1 * N_SAMPLES):int(0.9 * N_SAMPLES)]
-    typ = 1 if inner.max() > 0.1 else (-1 if inner.min() < -0.1 else 0)   # 1 tab, -1 blank, 0 flat
+    if smooth:
+        typ = 0
+    elif smooth is None:
+        typ = 1 if inner.max() > 0.1 else (-1 if inner.min() < -0.1 else 0)   # 1 tab, -1 blank, 0 flat
+    else:                                       # has a neck: tab or blank, whichever bulge is larger
+        typ = 1 if inner.max() >= -inner.min() else -1
     # colour strip, sampled along the local inward normal
     segr, _ = resample_arclength(seg, step=N_SAMPLES, closed=False)
     tang = np.gradient(segr, axis=0)
@@ -286,9 +364,14 @@ def analyse(img, lab, seg_info):
         if signed_area(C) < 0:          # make clockwise on screen (y down)
             C = C[::-1]
         q, cinfo = find_corners(C, S, np.array([mom['cx'], mom['cy']]))
-        pc = dict(id=pid, moments=mom, contour=C, corners=q, ok=q is not None, edges=[])
+        pc = dict(id=pid, moments=mom, contour=C, corners=q, ok=q is not None, edges=[],
+                  corner_pts=cinfo.get("corner_pts"), virtual=cinfo.get("virtual"))
         if q is not None:
+            trim = 2 * cinfo["ks"]
             for e in range(4):
-                pc["edges"].append(describe_edge(C, q[e], q[(e + 1) % 4], S, img, lab, pid))
+                a, b = q[e], q[(e + 1) % 4]
+                virt = cinfo["virtual"] is not None and cinfo["virtual"] in (e, (e + 1) % 4)
+                sm = virt or smooth_stretch(cinfo["angle_small"], a, b, trim)
+                pc["edges"].append(describe_edge(C, a, b, S, img, lab, pid, smooth=sm))
         pieces.append(pc)
     return pieces, S
