@@ -1,0 +1,19 @@
+{
+  "rows": 3,
+  "cols": 5,
+  "pieces_detected": 15,
+  "pieces_with_corners": 15,
+  "piece_size_px": 171.9,
+  "threshold": 93.36,
+  "total_cost": {
+    "greedy": 82.187,
+    "relax": 88.529
+  },
+  "chosen": "greedy",
+  "timings_s": {
+    "segmentation": 1.737,
+    "contours+descriptors": 0.828,
+    "costs": 0.008,
+    "assembly": 0.042
+  }
+}

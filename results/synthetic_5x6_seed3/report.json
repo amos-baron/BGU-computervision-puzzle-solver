@@ -1,0 +1,33 @@
+{
+  "rows": 5,
+  "cols": 6,
+  "pieces_detected": 30,
+  "pieces_with_corners": 30,
+  "piece_size_px": 63.4,
+  "threshold": 39.59,
+  "total_cost": {
+    "greedy": 39.523,
+    "relax": 53.636
+  },
+  "chosen": "greedy",
+  "timings_s": {
+    "segmentation": 1.315,
+    "contours+descriptors": 2.542,
+    "costs": 0.021,
+    "assembly": 0.292
+  },
+  "accuracy": {
+    "greedy": {
+      "position": 1.0,
+      "neighbours": 1.0,
+      "correct": 30,
+      "total": 30
+    },
+    "relax": {
+      "position": 0.933,
+      "neighbours": 0.878,
+      "correct": 28,
+      "total": 30
+    }
+  }
+}
